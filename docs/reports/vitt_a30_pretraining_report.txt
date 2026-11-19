@@ -1,0 +1,346 @@
+FLOOD-JEPA VIT-TINY / A30 PIPELINE REPORT
+=========================================
+
+Target project folder on A30 server:
+  /path/to/Flood-JEPA
+
+Default WorldFloods LMDB directory:
+  /path/to/WorldFloodsv2/lmdb
+
+This package contains the ViT-Tiny/A30 Flood-JEPA experiment. It is the smallest
+official V-JEPA 2.1 encoder path currently prepared in this repository.
+
+
+1. DATASET AND SPLITS
+---------------------
+
+Dataset:
+  WorldFloods V2 packed LMDBs.
+
+Expected files:
+  worldfloods_train.lmdb
+  worldfloods_val.lmdb
+  worldfloods_test.lmdb
+
+Expected tile counts:
+  train: 21,364
+  val:   751
+  test:  841
+
+Source tile size:
+  512 x 512
+
+Training crop size:
+  256 x 256
+
+Pretraining uses:
+  worldfloods_train.lmdb only, image data only.
+
+Fine-tuning uses:
+  train labels for fitting, val for checkpoint selection, test only after the
+  run is locked.
+
+
+2. BAND ORDER AND NORMALIZATION
+-------------------------------
+
+Band order:
+  B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12
+
+Wavelengths in micrometers:
+  B2:   0.493
+  B3:   0.560
+  B4:   0.665
+  B5:   0.704
+  B6:   0.740
+  B7:   0.783
+  B8:   0.842
+  B8A:  0.865
+  B11:  1.610
+  B12:  2.190
+
+Normalization:
+  channel = (raw_uint16_dn - mean) / std
+
+Per-band means:
+  B2:   3758.07467509
+  B3:   3238.08247208
+  B4:   3418.90147615
+  B5:   3450.23315812
+  B6:   4030.94700446
+  B7:   4164.17468251
+  B8:   3981.96268494
+  B8A:  4226.74862547
+  B11:  2391.66101119
+  B12:  1790.32497137
+
+Per-band standard deviations:
+  B2:   2794.09579088
+  B3:   2549.49406140
+  B4:   2811.78109878
+  B5:   2776.93269704
+  B6:   2632.13814197
+  B7:   2657.43035126
+  B8:   2500.47885249
+  B8A:  2589.29159887
+  B11:  1500.02533014
+  B12:  1241.98176280
+
+Implementation note:
+  The reader loads mean/std from LMDB metadata and falls back to the same
+  constants above. The A30 verification script checks that the stored metadata
+  matches these values before training.
+
+
+3. A30 DATA VERIFICATION / PREPROCESSING CHECK
+----------------------------------------------
+
+Read-only metadata check:
+
+  cd /path/to/Flood-JEPA
+  conda activate sam2
+  ./scripts/prepare_worldfloods_a30.sh
+
+Full tqdm record scan:
+
+  WORLDFLOODS_VERIFY_SCAN=true ./scripts/prepare_worldfloods_a30.sh
+
+The scan checks:
+  split names
+  tile counts
+  band order
+  normalization means/stds
+  tile size
+  image/label dtypes
+  image/label shapes for every record
+  fully zero image-tile count
+
+This script does not rebuild or mutate the dataset.
+
+
+4. PRETRAINING ARCHITECTURE
+---------------------------
+
+Input:
+  10 x 256 x 256
+
+Patch size:
+  16 x 16
+
+Patch grid:
+  16 x 16
+
+Tokens:
+  256 spatial tokens
+
+Context encoder:
+  Official V-JEPA 2.1 ViT-Tiny/16 image encoder.
+
+Context encoder specification:
+  model_name:            vit_tiny
+  embedding width:       192
+  transformer blocks:    12
+  attention heads:       3
+  head dimension:        64
+  MLP ratio:             4
+  MLP hidden width:      768
+  RoPE:                  enabled
+  SDPA:                  enabled
+  modality embedding:    disabled
+
+Target encoder:
+  Same architecture as context encoder.
+  Gradients disabled.
+  Updated by EMA from the context encoder.
+
+Target EMA:
+  0.99925
+
+Predictor:
+  blocks:                4
+  width:                 192
+  attention heads:       6
+  head dimension:        32
+  MLP ratio:             4
+  MLP hidden width:      768
+  deep prediction levels 4
+  learned mask token:    yes
+
+
+5. PARAMETER COUNT
+------------------
+
+Online/context encoder:
+  5,831,616
+
+EMA target encoder:
+  5,831,616
+
+Predictor:
+  2,261,184
+
+Complete pretraining graph:
+  13,924,416
+
+Trainable during pretraining:
+  8,092,800
+
+Frozen during pretraining:
+  5,831,616
+
+
+6. PRETRAINING HYPERPARAMETERS
+------------------------------
+
+Epochs:
+  100
+
+Default A30 global batch:
+  32
+
+Batch per GPU:
+  1 GPU:  32
+  2 GPUs: 16
+  4 GPUs: 8
+  8 GPUs: 4
+
+Learning rate:
+  0.0002
+
+Start learning rate:
+  0.000001
+
+Final learning rate:
+  0.000001
+
+Warmup epochs:
+  10
+
+Weight decay:
+  0.04
+
+Final weight decay:
+  0.4
+
+Precision:
+  bfloat16
+
+Reason:
+  NVIDIA A30 supports BF16 Tensor Core execution.
+
+Gradient clip norm:
+  1.0
+
+DataLoader workers:
+  8
+
+Save every:
+  10 epochs
+
+Output:
+  results/a30/vjepa21_vitt16_worldfloods_10band_256/pretrain/seed_42
+
+
+7. MASKING AND PRETRAINING LOSS
+-------------------------------
+
+Mask blocks:
+  10
+
+Spatial scale:
+  [0.15, 0.15]
+
+Aspect ratio:
+  [0.75, 1.5]
+
+Loss:
+  L_total = L_prediction + context_weight * L_context
+
+Prediction exponent:
+  1.0
+
+Context weight:
+  0.5
+
+Context warmup:
+  starts at 5% of total training
+  ends at 10% of total training
+
+Distance-weighted context:
+  enabled
+
+SIGReg:
+  disabled
+
+
+8. DOWNSTREAM SEGMENTATION MODEL
+--------------------------------
+
+Fine-tuning uses:
+  Frozen EMA target encoder + SegUPerNet-Lite decoder.
+
+Decoder:
+  PANGAEA-style SegUPerNet-Lite.
+
+Decoder width:
+  128
+
+Decoder dropout:
+  0.1
+
+Classes:
+  0 land
+  1 water
+  255 ignore/cloud/invalid
+
+Frozen ViT-T encoder:
+  5,831,616 params
+
+SegUPerNet-Lite decoder:
+  2,463,426 params
+
+Total deployed segmentation model:
+  8,295,042 params
+
+
+9. RECOMMENDED A30 COMMANDS
+---------------------------
+
+Prepare/check dataset:
+
+  cd /path/to/Flood-JEPA
+  conda activate sam2
+  ./scripts/prepare_worldfloods_a30.sh
+
+Smoke run:
+
+  export GPU_IDS=0
+  ./scripts/run_vitt10_a30_pipeline.sh smoke
+
+Full pretraining on all available A30 GPUs:
+
+  export GPU_IDS=0,1,2,3,4,5,6,7
+  ./scripts/run_vitt10_a30_pipeline.sh pretrain
+
+Fine-tuning after pretraining:
+
+  export FLOOD_JEPA_PRETRAINED="$PWD/results/a30/vjepa21_vitt16_worldfloods_10band_256/pretrain/seed_42/checkpoints/epoch_100.pt"
+  ./scripts/run_vitt10_a30_pipeline.sh finetune
+
+Train and then run the one-time test evaluation:
+
+  ./scripts/run_vitt10_a30_pipeline.sh train-test
+
+
+10. IMPORTANT RUNTIME NOTES
+---------------------------
+
+The launchers default to the expected WorldFloods LMDB directory. If the A30
+server mounts the dataset somewhere else, override it:
+
+  export WORLDFLOODS_LMDB_DIR=/path/to/WorldFloodsv2/lmdb
+
+The launchers are path-dynamic. They compute PROJECT_ROOT from their own script
+location, so the package can be unzipped into the target folder without editing
+source code.
+

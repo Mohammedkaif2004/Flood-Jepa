@@ -1,0 +1,30 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.venv/
+.env
+.env.*
+!.env.example
+/data/
+results/
+checkpoints/
+*.pt
+*.pth
+*.pth.tar
+*.lmdb
+*.log
+*.pid
+*.zip
+
+# Locally generated training reports copied into the repository root.
+/training_rank0.jsonl
+/pretraining_epoch_summary.csv
+
+# Local archives and editor/agent folders
+.DS_Store
+.agents/
+.codex/
