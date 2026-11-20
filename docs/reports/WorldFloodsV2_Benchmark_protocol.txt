@@ -1,0 +1,997 @@
+WORLDFLOODS BENCHMARK: COMPLETE EXECUTABLE PROTOCOL
+===================================================
+
+Status
+------
+This document describes the protocol implemented by the current
+benchmark_scores_WorldFloods code. It is based on the executable configuration
+and Python code, not only on an experimental proposal. A new model must follow
+the immutable rules below to be added to the current comparison table.
+
+Benchmark root on the cloud server:
+
+/path/to/LandSegmenter/benchmark_scores_WorldFloods
+
+Dataset LMDB directory on the cloud server:
+
+/path/to/WorldFloodsv2/lmdb
+
+Important terminology
+---------------------
+
+* Immutable protocol: data, optimization, selection, evaluation, and reporting
+  rules that must remain unchanged for a directly comparable result.
+* Model-native allowance: input size, supported bands, official checkpoint,
+  feature layers, and required normalization may differ by architecture, but
+  must be declared before test evaluation.
+* Frozen-foundation track: pretrained encoder frozen; shared UPerNet decoder is
+  trained. This is the primary fair track for comparing foundation encoders.
+* Fully supervised track: randomly initialized encoder and decoder are both
+  trained. U-Net, DeepLabV3+, and random ViT belong to this track.
+
+
+1. WHAT THE CURRENT BENCHMARK MEASURES
+======================================
+
+Task
+----
+
+Binary semantic segmentation of valid clear pixels in WorldFloods v2:
+
+* class 0: land / non-water
+* class 1: water, including floodwater and permanent surface water
+* class 255: cloud, invalid, no-data, or padded pixel; ignored
+
+This is visible surface-water segmentation. It does not distinguish temporary
+floodwater from permanent water because no pre-event image is supplied.
+
+Inputs supplied to benchmark models
+-----------------------------------
+
+* One post-event Sentinel-2 optical tile.
+* Temporal dimension T=1.
+* No Qwen embeddings.
+* No text prompts.
+* No SAM2 or AFM features.
+* No pre-event image.
+* No latitude/longitude, CRS, or acquisition timestamp supplied by the shared
+  loader.
+* No elevation, SAR, weather, or permanent-water auxiliary layer.
+
+The OLMoEarth wrapper is an implementation-specific exception: it creates a
+fixed placeholder timestamp [15, 5, 2020] for every sample. This is not the
+actual WorldFloods acquisition date.
+
+
+2. DATASET AND SPLIT PROTOCOL
+=============================
+
+Dataset source
+--------------
+
+WorldFloods v2 Sentinel-2 imagery and two-plane reference labels. The existing
+LMDBs must be reused. Do not redownload, rebuild, reshuffle, or repartition the
+dataset for a new model.
+
+Split files and verified tile counts
+------------------------------------
+
+* training: worldfloods_train.lmdb, 21,364 tiles
+* validation: worldfloods_val.lmdb, 751 tiles
+* testing: worldfloods_test.lmdb, 841 tiles
+
+The official WorldFloods train/validation/test directory assignment is
+preserved. The benchmark setup verifies that sample IDs and source-scene IDs
+are disjoint between every split pair.
+
+Tile construction
+-----------------
+
+* Source scenes are traversed in sorted filename order.
+* Each scene is divided into non-overlapping 512 x 512 windows.
+* Border windows are retained.
+* Imagery outside a border window is padded with raw value 0.
+* Targets outside a border window are padded with 255.
+* A tile with no valid target pixel is excluded.
+* Images are stored as compressed uint16 arrays.
+* Targets are stored as compressed uint8 arrays.
+
+Stored Sentinel-2 bands
+-----------------------
+
+Index  Band  Approximate center wavelength
+-----  ----  -----------------------------
+0      B2    0.493 um
+1      B3    0.560 um
+2      B4    0.665 um
+3      B5    0.704 um
+4      B6    0.740 um
+5      B7    0.783 um
+6      B8    0.842 um
+7      B8A   0.865 um
+8      B11   1.610 um
+9      B12   2.190 um
+
+B1, B9, and B10 are not present in these LMDB image tensors.
+
+Label conversion
+----------------
+
+Original reference plane 1:
+
+* 0: invalid
+* 1: clear
+* 2: cloud
+
+Original reference plane 2:
+
+* 0: invalid
+* 1: land
+* 2: water
+
+Packed benchmark target:
+
+* 0 when plane 1 is clear and plane 2 is land
+* 1 when plane 1 is clear and plane 2 is water
+* 255 otherwise
+
+Cloudy pixels are ignored rather than evaluated as a third class. Therefore,
+the benchmark is not identical to the WorldFloods paper's multi-output
+cloud/clear plus land/water model.
+
+
+3. NORMALIZATION AND BAND SELECTION
+===================================
+
+Shared WorldFloods normalization
+--------------------------------
+
+For model configurations with normalization: worldfloods, every available
+selected band is standardized using the following stored-band values:
+
+mean = [
+  3758.07467509,
+  3238.08247208,
+  3418.90147615,
+  3450.23315812,
+  4030.94700446,
+  4164.17468251,
+  3981.96268494,
+  4226.74862547,
+  2391.66101119,
+  1790.32497137
+]
+
+std = [
+  2794.09579088,
+  2549.49406140,
+  2811.78109878,
+  2776.93269704,
+  2632.13814197,
+  2657.43035126,
+  2500.47885249,
+  2589.29159887,
+  1500.02533014,
+  1241.98176280
+]
+
+The operation is channel = (raw_channel - mean) / std.
+
+Missing requested bands
+-----------------------
+
+If a model requests a band absent from the ten-band LMDB, the shared loader
+creates an all-zero channel. It does not synthesize or interpolate the missing
+spectral measurement.
+
+This affects:
+
+* CROMA: B1 and B9 are zero-filled.
+* TerraMind: B1 and B10 are zero-filled.
+* OLMoEarth: B01 and B09 are zero-filled.
+
+OLMoEarth normalization exception
+---------------------------------
+
+The shared loader leaves OLMoEarth inputs as raw values. Its wrapper loads the
+official computed Sentinel-2 L2A mean/std table and applies:
+
+normalized = (x - (mean - 2*std)) / (4*std)
+
+The two unavailable OLMoEarth bands are then set to zero. This model-native
+normalization is part of the existing OLMoEarth result.
+
+
+4. MODEL-SPECIFIC INPUT CONTRACTS
+=================================
+
+Model          Input  Bands                         Pretrained  Encoder       Decoder
+-------------  -----  ----------------------------  ----------  ------------  -----------
+U-Net          512    B2-B8A,B11,B12 (10)           no          trainable     U-Net
+DeepLabV3+     512    B2-B8A,B11,B12 (10)           no          trainable     DeepLabV3+
+ViT-B/16       224    B2-B8A,B11,B12 (10)           no          trainable     UPerNet
+TerraMind L    224    B1-B8A,B10-B12 (12; 2 zero)  yes         frozen        UPerNet
+DOFA ViT-B     224    B2-B8A,B11,B12 (10)           yes         frozen        UPerNet
+OLMoEarth Base 128    12-band OLMo order (2 zero)   yes         frozen        UPerNet
+CLAY v1.5 L    256    B2-B8A,B11,B12 (10)           yes         frozen        UPerNet
+GFM-Swin       192    B4,B3,B2 RGB (3)              yes         frozen        UPerNet
+CROMA L Opt.   120    B1-B9,B11,B12 (12; 2 zero)   yes         frozen        UPerNet
+Scale-MAE L    224    B4,B3,B2 RGB (3)              yes         frozen        UPerNet
+
+In the compact band notation above, B2-B8A means B2, B3, B4, B5, B6, B7, B8,
+and B8A.
+
+Feature layers
+--------------
+
+* random ViT-B/16: [3, 5, 7, 11]
+* TerraMind Large: [7, 11, 15, 23]
+* DOFA ViT-Base: [3, 5, 7, 11]
+* CLAY Large: [3, 9, 19, 23]
+* GFM-Swin: stages [0, 1, 2, 3]
+* CROMA Large Optical: [3, 5, 7, 11]
+* Scale-MAE ViT-Large: [7, 11, 15, 23]
+
+Shared UPerNet settings
+-----------------------
+
+All UPerNet rows use:
+
+* two output classes
+* UPerNet channels = 512
+* encoder finetuning disabled for pretrained foundation rows
+* encoder finetuning enabled for the random ViT row
+
+U-Net and DeepLabV3+ use their native decoders and are not decoder-controlled
+comparisons against UPerNet models.
+
+Implementation-specific facts that must be disclosed
+----------------------------------------------------
+
+* DeepLabV3+ uses a randomly initialized ResNet-50, output stride 16, atrous
+  rates [12,24,36], and decoder width 256. It does not use ImageNet weights.
+* Random ViT uses patch size 16, width 768, depth 12, 12 heads, and MLP ratio 4.
+* DOFA uses its ten physical wavelength values and use_norm=False.
+* Scale-MAE uses input_res=1.0 in the current wrapper.
+* CLAY receives the ten wavelengths, but the current CLAY adapter does not pass
+  real per-sample location/time metadata.
+* OLMoEarth uses patch size 4. Its current wrapper returns the same final
+  feature map four times to UPerNet rather than four true intermediate layers.
+* OLMoEarth uses the fixed placeholder date described earlier.
+
+
+5. FOUNDATION VERSUS SUPERVISED COMPARISON TRACKS
+=================================================
+
+Track A: frozen pretrained foundation encoder
+---------------------------------------------
+
+Models:
+
+* TerraMind
+* DOFA
+* OLMoEarth
+* CLAY
+* GFM-Swin
+* CROMA
+* Scale-MAE
+
+Only the segmentation decoder is optimized. This is the correct primary group
+for a frozen V-JEPA 2.1 encoder comparison.
+
+Track B: fully trained supervised/random models
+-----------------------------------------------
+
+Models:
+
+* U-Net
+* DeepLabV3+
+* random ViT-B/16 + UPerNet
+
+The complete model is trained. These remain useful task-performance baselines,
+but their training policy is not identical to Track A.
+
+A table may include both tracks, but must label encoder initialization and
+frozen/trainable status. Do not claim that every row has the same number of
+trainable parameters.
+
+
+6. TRAINING SAMPLING AND AUGMENTATION
+=====================================
+
+Distributed training sampler
+----------------------------
+
+* PyTorch DistributedSampler
+* replicas/world size: 7
+* shuffle: true
+* sampler seed: 42
+* sampler set_epoch(epoch) before every epoch
+* sampler drop_last: true
+* DataLoader drop_last: true
+
+Because 21,364 is exactly divisible by 7 and each GPU batch is 2:
+
+* samples per GPU per epoch: 3,052
+* batches/optimizer updates per epoch: 1,526
+* global samples per update: 14
+* all 21,364 training tiles participate in each epoch
+
+Training crop
+-------------
+
+Each 512 tile contributes one model-sized crop each time it is loaded:
+
+* input size 512: whole tile
+* smaller native input: one random square crop
+* up to ten random crop attempts seek at least one target pixel not equal to
+  255
+* if all attempts miss, a supervised pixel is selected and a crop guaranteed
+  to contain it is sampled
+
+The crop is not required to contain water; it only has to contain a valid land
+or water target pixel.
+
+Training augmentation
+---------------------
+
+After cropping and before normalization:
+
+1. With probability 0.5, sample one of the eight D4 transformations: four
+   rotations in 90-degree increments, optionally combined with a horizontal
+   flip.
+2. Independently, with probability 0.2, rotate by a uniformly sampled angle
+   from -90 to +90 degrees.
+
+Interpolation and fill:
+
+* arbitrary-angle image interpolation: bilinear
+* arbitrary-angle label interpolation: nearest-neighbor
+* image fill before normalization: raw 0
+* target fill: 255
+* if augmentation removes every valid target pixel, revert to the cropped
+  image/target before augmentation
+
+No color jitter, random spectral dropout, mixup, CutMix, random scaling, or
+test-time augmentation is used by the shared benchmark.
+
+
+7. DISTRIBUTED AND REPRODUCIBILITY PROTOCOL
+===========================================
+
+Hardware/process topology
+-------------------------
+
+* one server/node
+* seven CUDA processes
+* one process per visible GPU
+* NCCL backend
+* prior completed run used physical GPUs 0,1,2,4,5,6,7
+* GPU 3 was excluded
+* default server GPUs were Tesla V100-SXM2 32 GB
+
+The launcher rejects any CUDA_VISIBLE_DEVICES list that does not contain
+exactly seven entries.
+
+Batching
+--------
+
+* per-GPU training batch: 2
+* global training batch: 14
+* gradient accumulation: none
+* workers per GPU: 4
+* pinned memory: enabled
+* persistent workers: enabled
+
+DDP configuration
+-----------------
+
+* broadcast_buffers=False
+* find_unused_parameters=False
+
+Randomness
+----------
+
+* benchmark seed: 42
+* process seed: 42 + global rank
+* Python, NumPy, CPU Torch, and CUDA Torch are seeded
+* DataLoader generator seed: 42 + rank
+* worker Python/NumPy seed derives from torch.initial_seed()
+* cudnn.benchmark=False
+* cudnn.deterministic=True
+
+The benchmark does not call torch.use_deterministic_algorithms(True), so exact
+bitwise reproducibility is not guaranteed for every CUDA operation.
+
+Resume behavior
+---------------
+
+last.pt stores model, optimizer, scheduler, AMP scaler, completed epoch, best
+metric, best epoch, seed, and resolved config. Training history is trimmed to
+the resumed epoch before appending.
+
+Python/NumPy/Torch RNG states are not stored in the checkpoint. Therefore, an
+interrupted-and-resumed run is protocol-compatible but may not be bitwise
+identical to one uninterrupted run. For strongest publication reproducibility,
+prefer an uninterrupted final run or explicitly record that a run was resumed.
+
+
+8. OPTIMIZATION PROTOCOL
+========================
+
+Duration
+--------
+
+* epochs: 30
+* updates per epoch: 1,526
+* total scheduled updates: 45,780
+* validation frequency: every epoch
+
+Optimizer
+---------
+
+* AdamW
+* base learning rate: 2e-5
+* weight decay: 1e-2
+* beta1: 0.9
+* beta2: 0.999
+* epsilon: 1e-8
+* no separate parameter groups
+* weight decay is therefore applied uniformly to all trainable parameters,
+  including bias/norm parameters
+
+Learning-rate schedule
+----------------------
+
+* scheduler is stepped after every optimizer update
+* linear warmup from zero for 3 epochs = 4,578 update steps
+* cosine decay after warmup
+* final/minimum learning rate: 1e-6
+* schedule spans all 45,780 planned update steps
+
+Precision and gradients
+-----------------------
+
+* CUDA automatic mixed precision: float16 autocast
+* torch AMP GradScaler enabled
+* gradients unscaled before clipping
+* global trainable-parameter gradient norm clipped to 1.0
+* optimizer.zero_grad(set_to_none=True)
+
+
+9. LOSS PROTOCOL
+================
+
+Total loss
+----------
+
+total = 1.0 * weighted_cross_entropy
+      + 1.0 * weighted_softmax_dice
+      + 0.5 * weighted_focal
+
+Ignore index: 255.
+
+Class weights
+-------------
+
+Weights are calculated once from every valid training pixel:
+
+weight_c = total_valid_training_pixels / (2 * training_pixels_in_class_c)
+
+The exact stored weights in worldfloods_train.lmdb must be reused. Do not
+recalculate weights from a crop sample, validation set, or test set.
+
+Cross entropy
+-------------
+
+PyTorch cross_entropy with the stored class weights and ignore_index=255.
+
+Dice
+----
+
+* softmax probabilities over two classes
+* class-wise Dice across the full minibatch and spatial dimensions
+* ignored pixels masked out
+* epsilon: 1e-6
+* only classes present in the current target minibatch are averaged
+* present-class Dice losses are averaged using class weights
+
+Focal
+-----
+
+* softmax multiclass focal form
+* alpha: 0.25 applied as a common scalar
+* gamma: 2.0
+* per-pixel target-class weight also applied
+* ignored pixels removed before mean reduction
+
+
+10. VALIDATION AND CHECKPOINT SELECTION
+=======================================
+
+Validation occurs after every training epoch using all 751 validation tiles.
+There is no validation augmentation.
+
+Primary selection metric:
+
+validation global_miou
+
+The best checkpoint is replaced only when current validation global mIoU is
+strictly greater than the previous best. A tie keeps the earlier checkpoint.
+
+Saved checkpoints
+-----------------
+
+* best.pt whenever validation global mIoU improves
+* last.pt after every epoch
+* epoch_005.pt, epoch_010.pt, epoch_015.pt, epoch_020.pt, epoch_025.pt,
+  epoch_030.pt
+
+The test set is not used for checkpoint selection, scheduler decisions,
+hyperparameter tuning, early stopping, or model configuration.
+
+
+11. DETERMINISTIC FULL-TILE EVALUATION
+======================================
+
+Validation and test always evaluate the complete 512 x 512 stored tile.
+
+Evaluation sampler
+------------------
+
+The custom DistributedEvalSampler assigns indices rank, rank+world_size, ... .
+It does not pad or duplicate examples. Across all ranks, every validation/test
+tile is evaluated exactly once.
+
+Sliding-window rule
+-------------------
+
+* crop size = model-native input size
+* stride = crop size
+* a final start position at 512-crop_size is appended when required to cover
+  the bottom/right edge
+* overlap therefore occurs only where the final edge window overlaps the
+  previous regular window
+* crop inference batch size: 8 windows
+* raw two-class logits are accumulated
+* overlapping logits are divided by the number of covering windows
+* final prediction is argmax of the averaged logits
+* no probability averaging
+* no test-time augmentation
+
+Window starts and windows per 512 tile
+--------------------------------------
+
+Input  Starts per dimension              Windows per tile
+-----  --------------------------------  ----------------
+512    [0]                               1
+384    [0,128]                           4
+256    [0,256]                           4
+224    [0,224,288]                       9
+192    [0,192,320]                       9
+128    [0,128,256,384]                   16
+120    [0,120,240,360,392]               25
+
+Evaluation uses float16 autocast for model forward, then converts logits to
+float32 before accumulation.
+
+
+12. TESTING POLICY
+==================
+
+After all 30 epochs:
+
+1. Build a fresh model instance.
+2. Load checkpoints/best.pt strictly.
+3. Evaluate all 841 test tiles once using the full-tile protocol above.
+4. Save test_metrics.json, test_confusion_matrix.csv, and test_per_sample.csv.
+5. Write TESTING_COMPLETE.json.
+
+The benchmark summary reads only:
+
+results/<model>/seed_42/metrics/test_metrics.json
+
+Therefore, the final benchmark table contains TEST metrics. selected_epoch is
+the epoch chosen using validation global mIoU.
+
+Do not repeatedly evaluate test while changing the model. If a V-JEPA design
+choice changes after viewing test performance, the result is test-tuned and
+must not be represented as a clean held-out comparison.
+
+
+13. METRIC DEFINITIONS
+======================
+
+Confusion matrix orientation
+----------------------------
+
+Rows are target classes and columns are predicted classes:
+
+                 predicted land  predicted water
+target land      TN for water     FP for water
+target water     FN for water     TP for water
+
+Pixels with target 255 are removed before confusion counting.
+
+Class IoU
+---------
+
+IoU_c = TP_c / (TP_c + FP_c + FN_c)
+
+Global mIoU, the primary reported metric
+-----------------------------------------
+
+1. Sum the confusion matrices over every valid pixel in every tile.
+2. Compute land IoU from the global confusion.
+3. Compute water IoU from the global confusion.
+4. global_miou = mean(land_IoU, water_IoU).
+
+This is a pixel-weighted global metric because large valid-pixel groups
+contribute more confusion counts.
+
+Other global metrics
+--------------------
+
+* overall_accuracy = (correct land + correct water) / all valid pixels
+* precision_water = TP_water / all predicted-water pixels
+* recall_water = TP_water / all actual-water pixels
+* f1_water = harmonic mean of water precision and recall
+* macro_f1 = arithmetic mean of land F1 and water F1
+
+Grouped metrics
+---------------
+
+* patch_miou_mean/std: compute mIoU separately for every 512 tile, then take
+  the unweighted mean and population standard deviation.
+* source_miou_mean/std: sum tile confusions for each source scene, compute each
+  source mIoU, then take the unweighted mean and population standard deviation.
+* event_miou_mean/std: sum confusions by event ID, compute each event mIoU,
+  then take the unweighted mean and population standard deviation.
+
+If one class has zero union within a group, its IoU is NaN and the group's mIoU
+uses the finite class only. NumPy population standard deviation is used
+(ddof=0), not sample standard deviation.
+
+The primary ranking number is global_miou. Patch/source/event means are
+secondary diagnostics and must not be substituted without relabeling.
+
+
+14. RESULT AND PROVENANCE FILES
+===============================
+
+Each model writes to:
+
+benchmark_scores_WorldFloods/results/<model>/seed_42/
+
+Required structure:
+
+checkpoints/
+  best.pt
+  last.pt
+  epoch_005.pt ... epoch_030.pt
+
+config/
+  resolved_config.json
+  environment.json
+  pip_freeze.txt
+  parameters.json
+  THIRD_PARTY_COMMITS.tsv
+  MODEL_SOURCES.tsv
+  SHA256SUMS.generated
+  worldfloods_manifest.json
+
+logs/
+  training.log
+  testing.log
+
+metrics/
+  training_history.csv
+  best_validation.json
+  val_best_metrics.json
+  val_best_confusion_matrix.csv
+  val_best_per_sample.csv
+  val_latest_metrics.json
+  val_latest_confusion_matrix.csv
+  val_latest_per_sample.csv
+  training_runtime.json
+  test_metrics.json
+  test_confusion_matrix.csv
+  test_per_sample.csv
+
+completion markers:
+  TRAINING_COMPLETE.json
+  TESTING_COMPLETE.json
+
+Root summaries:
+
+* run_status.tsv
+* worldfloods_benchmark_summary.csv
+* worldfloods_benchmark_summary.json
+
+The summary columns are:
+
+* model, seed, status
+* global_miou, global_iou_land, global_iou_water
+* overall_accuracy, macro_f1
+* precision_water, recall_water, f1_water
+* patch_miou_mean/std
+* source_miou_mean/std
+* event_miou_mean/std
+* samples, selected_epoch
+* elapsed_seconds, tiles_per_second
+* peak_gpu_memory_bytes, peak_gpu_memory_gib
+
+
+15. PINNED SOFTWARE/REPOSITORY PROVENANCE
+=========================================
+
+The setup verifier requires these third-party revisions:
+
+* pangaea_bench:
+  ca19b837a16797cd809225b671473c7c93768
+
+* clay_model:
+  f14e698f3c237cabf8d28dec669a362d66625381
+
+* olmoearth_pretrain:
+  cd671f71ce7adb0aed75dee4bb16c0e14b92b634
+
+The observed benchmark environment reported PyTorch 2.7.1+cu126 and CUDA
+runtime 12.6. The server driver advertised CUDA compatibility 12.9. Exact
+package versions for a completed run are authoritative in config/pip_freeze.txt.
+
+For V-JEPA, additionally record:
+
+* official facebookresearch/vjepa2 commit
+* checkpoint URL/name and checksum
+* adapter implementation commit
+* total and trainable parameters
+
+
+16. FAIR V-JEPA 2.1 PRIMARY CONFIGURATION
+=========================================
+
+For a direct addition to the frozen-foundation track, use this primary design:
+
+Identity
+--------
+
+* model: V-JEPA 2.1 ViT-Base 384
+* official source: facebookresearch/vjepa2
+* pretrained: yes
+* encoder: frozen
+* decoder: the same PANGAEA SegUPerNet
+* UPerNet channels: 512
+* output classes: 2
+
+Input
+-----
+
+* model input size: 384
+* source: existing ten-band WorldFloods LMDB
+* input bands: [B4, B3, B2]
+* channel order: RGB
+* no fake video created by repeating the image
+* use V-JEPA 2.1's image-compatible path/tokenizer
+* T=1 at the benchmark data-contract boundary
+* no Qwen, text, SAM2, AFM, or metadata
+
+Normalization
+-------------
+
+The official repository publishes a vjepa2_preprocessor. For the primary
+frozen-checkpoint row, use that preprocessor's exact RGB scaling and
+normalization, pinned to the recorded official repository commit. This follows
+the benchmark's existing model-native-preprocessing allowance used by
+OLMoEarth and avoids feeding a frozen checkpoint an undocumented input
+distribution.
+
+If WorldFloods per-band normalization for B4/B3/B2 is also tested for stricter
+input-pipeline control against GFM-Swin and Scale-MAE, report it as a separately
+named ablation. Lock both normalization policies before examining test results;
+do not choose between them using test mIoU.
+
+Feature extraction
+------------------
+
+Use true intermediate encoder features if the official Base implementation
+supports them. For a 12-block Base encoder, [3,5,7,11] is the benchmark's
+existing ViT-B convention. Confirm layer numbering against the pinned official
+commit and lock it before training. Do not repeat a final feature four times
+unless that limitation is explicitly disclosed.
+
+Training/evaluation
+-------------------
+
+All sections 2, 6, 7, 8, 9, 10, 11, 12, and 13 remain unchanged:
+
+* same LMDBs and counts
+* seed 42
+* seven GPUs
+* batch 2/GPU, global 14
+* 30 epochs
+* AdamW 2e-5, weight decay 1e-2
+* 3-epoch linear warmup, cosine to 1e-6
+* CE + Dice + 0.5 Focal
+* same training class weights
+* same augmentation
+* validation every epoch
+* best by validation global mIoU
+* 384 training crops
+* deterministic 384 sliding-window test: starts [0,128] in each dimension,
+  four windows per 512 tile
+* average float32 logits in overlap
+* final test exactly once
+* same metric code and output schema
+
+Any V-JEPA full-finetuning result must be named separately, for example:
+
+vjepa21_base_rgb_frozen
+vjepa21_base_rgb_full_finetune
+
+The full-finetuning row is not a frozen-foundation comparison.
+
+
+17. RUNTIME FAIRNESS
+====================
+
+Accuracy fairness and runtime fairness are different.
+
+For accuracy comparison, preserve the data, optimization, model freezing
+track, selection, and evaluation rules.
+
+For runtime/throughput comparison, additionally require:
+
+* same seven V100 GPUs
+* no competing GPU process
+* same software environment where possible
+* same AMP setting
+* same evaluation crop batch size
+* report native input size and windows per tile
+
+tiles_per_second is not a pure encoder-speed comparison because models use
+different native crop sizes and therefore different numbers of windows per
+512 test tile. Report peak memory and throughput, but interpret them together
+with input size and window count.
+
+
+18. SINGLE-SEED LIMITATION
+==========================
+
+The current benchmark table contains one run per model using seed 42. A new
+seed-42 V-JEPA result is directly consistent with that table.
+
+For stronger publication evidence, later run at least three seeds for every
+model being compared and report mean plus standard deviation. Do not compare a
+three-seed V-JEPA mean against single-seed baseline points as though all rows
+had equivalent uncertainty. Keep the existing seed-42 table and a separate
+multi-seed table until all selected baselines are rerun.
+
+
+19. PRE-REGISTRATION CHECKLIST FOR A NEW MODEL
+==============================================
+
+Before training
+---------------
+
+[ ] Reuse the exact three LMDB files.
+[ ] Verify counts 21,364 / 751 / 841.
+[ ] Run benchmark.verify_setup.
+[ ] Declare model name, checkpoint, checksum, and source commit.
+[ ] Declare frozen or fully trainable track.
+[ ] Declare exact bands and channel order.
+[ ] Declare normalization.
+[ ] Declare input size and feature layers.
+[ ] Use UPerNet width 512 for the frozen-foundation track.
+[ ] Confirm output is two logits at requested crop resolution.
+[ ] Confirm total/trainable parameter counts.
+[ ] Lock the configuration before looking at test metrics.
+
+During training
+---------------
+
+[ ] Use seed 42 and exactly seven DDP processes.
+[ ] Use global batch 14 without gradient accumulation.
+[ ] Train 30 epochs.
+[ ] Validate every epoch.
+[ ] Save best strictly by validation global mIoU.
+[ ] Save last and every-fifth-epoch checkpoints.
+[ ] Preserve logs, resolved config, environment, and package versions.
+
+Final evaluation
+----------------
+
+[ ] Load best.pt, not last.pt.
+[ ] Evaluate all 841 test tiles once.
+[ ] Use deterministic full-tile sliding windows.
+[ ] Average overlap logits, then argmax.
+[ ] Ignore only target 255.
+[ ] Use the shared confusion and metric implementation.
+[ ] Save test_metrics/confusion/per-sample files.
+[ ] Add the row from test_metrics.json, not validation metrics.
+[ ] Label frozen/trainable status in the publication table.
+
+
+20. COMMANDS TO VERIFY THE CURRENT PROTOCOL ON THE SERVER
+=========================================================
+
+  cd /path/to/LandSegmenter
+  conda activate worldfloods-benchmark
+
+  export WORLDFLOODS_LMDB_DIR="$PWD/datasets/WorldFloodsv2/lmdb"
+  export CUDA_VISIBLE_DEVICES=0,1,2,4,5,6,7
+
+  cd benchmark_scores_WorldFloods
+
+  python -m unittest discover -s tests -v
+  python -m benchmark.verify_setup
+
+Inspect the locked shared configuration:
+
+  cat configs/common.yaml
+
+Inspect every model contract:
+
+  for file in configs/models/*.yaml; do
+    printf '\n===== %s =====\n' "$file"
+    cat "$file"
+  done
+
+Inspect authoritative outputs for one completed model:
+
+  MODEL=olmoearth
+  RUN="results/${MODEL}/seed_42"
+  cat "${RUN}/config/resolved_config.json"
+  cat "${RUN}/config/parameters.json"
+  cat "${RUN}/metrics/best_validation.json"
+  cat "${RUN}/metrics/test_metrics.json"
+  cat "${RUN}/TESTING_COMPLETE.json"
+
+
+21. AUTHORITATIVE IMPLEMENTATION FILES
+======================================
+
+Shared configuration:
+benchmark_scores_WorldFloods/configs/common.yaml
+
+Model contracts:
+benchmark_scores_WorldFloods/configs/models/*.yaml
+
+Dataset loading, crop, augmentation, missing bands:
+benchmark_scores_WorldFloods/benchmark/data.py
+
+DDP loaders, optimizer, scheduler, sliding windows, train/evaluate:
+benchmark_scores_WorldFloods/benchmark/engine.py
+
+Loss definitions:
+benchmark_scores_WorldFloods/benchmark/losses.py
+
+Metric definitions:
+benchmark_scores_WorldFloods/benchmark/metrics.py
+
+Model construction/freezing:
+benchmark_scores_WorldFloods/benchmark/model_factory.py
+
+CLAY, OLMoEarth, and DeepLab adapters:
+benchmark_scores_WorldFloods/benchmark/custom_models.py
+
+Validation selection/checkpointing:
+benchmark_scores_WorldFloods/benchmark/train.py
+
+Final test:
+benchmark_scores_WorldFloods/benchmark/test.py
+
+Summary generation:
+benchmark_scores_WorldFloods/benchmark/compile_results.py
+
+Runtime seeding/DDP/environment capture:
+benchmark_scores_WorldFloods/benchmark/runtime.py
+
+Dataset creation and label mapping:
+tools/build_worldfloods_lmdb.py
+tools/flood_benchmark_lmdb_common.py
+
+
+END OF PROTOCOL
+===============
+

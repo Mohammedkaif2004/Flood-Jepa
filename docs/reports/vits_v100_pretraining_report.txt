@@ -1,0 +1,419 @@
+FLOOD-JEPA VIT-SMALL / V100 PRETRAINING REPORT
+==============================================
+
+Project folder on V100 server:
+  /path/to/Flood-JEPA
+
+Dataset:
+  WorldFloods V2 train split, stored as LMDB.
+
+Default LMDB directory:
+  /path/to/WorldFloodsv2/lmdb
+
+Training LMDB used by config:
+  ${WORLDFLOODS_LMDB_DIR}/worldfloods_train.lmdb
+
+Purpose:
+  Medium-size Flood-JEPA self-supervised pretraining experiment.
+  This run uses the official V-JEPA 2.1 ViT-Small image encoder with all ten
+  WorldFloods Sentinel-2 bands. It is smaller than the ViT-B baseline and
+  larger than the compact ViT-T experiment.
+
+
+1. INPUT DATA CONTRACT
+----------------------
+
+Input bands:
+  B2, B3, B4, B5, B6, B7, B8, B8A, B11, B12
+
+Number of input channels:
+  10
+
+Crop size:
+  256 x 256 pixels
+
+Patch size:
+  16 x 16 pixels
+
+Patch/token grid:
+  16 x 16
+
+Tokens per image:
+  256
+
+Normalization:
+  worldfloods
+
+Augmentation during pretraining:
+  D4 augmentation enabled.
+
+Minimum non-padding fraction:
+  0.25
+
+Sample retry attempts:
+  20
+
+
+2. CONTEXT ENCODER ARCHITECTURE
+-------------------------------
+
+Encoder:
+  Official V-JEPA 2.1 vit_small image encoder.
+
+Role:
+  Context encoder / online encoder.
+  Receives the visible, unmasked patch tokens and is updated by gradients.
+
+Transformer specification:
+  Model name:              vit_small
+  Embedding width:         384
+  Transformer blocks:      12
+  Attention heads:         6
+  Head dimension:          64
+  MLP ratio:               4
+  MLP hidden dimension:    1536
+  Patch size:              16
+  Input channels:          10
+  RoPE:                    enabled
+  SDPA:                    enabled
+  Activation checkpointing enabled
+  Modality embedding:      disabled
+
+Deep feature outputs:
+  4 levels are used for deep self-supervision.
+  For a 12-block encoder, these correspond to blocks 3, 6, 9, and 12
+  in human counting, or indices 2, 5, 8, and 11 in zero-based indexing.
+
+Context encoder parameters:
+  22.28M
+
+
+3. TARGET ENCODER ARCHITECTURE
+------------------------------
+
+Target encoder:
+  Same architecture as the context encoder.
+
+Role:
+  Provides the latent prediction targets for JEPA.
+
+Gradient behavior:
+  Gradients are disabled.
+
+Update rule:
+  Exponential moving average (EMA) from the context encoder.
+
+EMA momentum:
+  0.99925
+
+Target encoder parameters:
+  22.28M
+
+
+4. PREDICTOR ARCHITECTURE
+-------------------------
+
+Predictor:
+  Official V-JEPA 2.1 ViT predictor.
+
+Role:
+  Takes encoded visible/context tokens and predicts the target encoder's latent
+  representations for masked tokens. In this implementation it also predicts
+  visible-context tokens for the auxiliary context loss.
+
+Transformer specification:
+  Predictor depth:         12
+  Predictor width:         256
+  Predictor heads:         8
+  Head dimension:          32
+  MLP ratio:               4
+  MLP hidden dimension:    1024
+  Learned mask token:      enabled
+  Deep prediction levels:  4
+  Predict masked tokens:   yes
+  Predict context tokens:  yes
+  Modality embedding:      disabled
+
+Predictor parameters:
+  10.96M
+
+
+5. PARAMETER ACCOUNTING
+-----------------------
+
+Component parameter counts:
+  Context / online encoder:      22.28M
+  EMA target encoder:            22.28M
+  Predictor:                     10.96M
+
+Complete pretraining graph:
+  55.52M parameters
+
+Trainable during pretraining:
+  33.24M parameters
+
+Frozen during pretraining:
+  22.28M parameters
+
+Explanation:
+  The target encoder is included in the model graph and checkpoint, but it does
+  not receive gradients. It is updated only by EMA. The trainable parameters are
+  therefore:
+
+    context encoder + predictor
+
+  The full graph parameters are:
+
+    context encoder + target encoder + predictor
+
+
+6. COMPARISON WITH OTHER FLOOD-JEPA SIZES
+-----------------------------------------
+
+ViT-T compact experiment:
+  Context encoder:             5.83M
+  Target encoder:              5.83M
+  Predictor:                   2.26M
+  Total pretraining graph:     13.92M
+  Trainable pretraining params 8.09M
+
+Current ViT-Small V100 experiment:
+  Context encoder:             22.28M
+  Target encoder:              22.28M
+  Predictor:                   10.96M
+  Total pretraining graph:     55.52M
+  Trainable pretraining params 33.24M
+
+ViT-B baseline:
+  Context encoder:             87.03M
+  Target encoder:              87.03M
+  Predictor:                   26.32M
+  Total pretraining graph:     200.37M
+  Trainable pretraining params 113.34M
+
+Interpretation:
+  The current ViT-Small run is approximately 4x larger than the compact ViT-T
+  pretraining graph, but approximately 3.6x smaller than the ViT-B baseline.
+  This is a reasonable middle ground for the WorldFloods dataset scale.
+
+
+7. PRETRAINING OPTIMIZATION HYPERPARAMETERS
+-------------------------------------------
+
+Epochs:
+  100
+
+GPUs:
+  8 V100 GPUs by default
+
+Default GPU IDs:
+  0,1,2,3,4,5,6,7
+
+Batch per GPU:
+  8
+
+Global batch:
+  64
+
+Learning rate:
+  0.0002
+
+Start learning rate:
+  0.000001
+
+Final learning rate:
+  0.000001
+
+Warmup epochs:
+  10
+
+Weight decay:
+  0.04
+
+Final weight decay:
+  0.4
+
+Gradient clipping:
+  1.0
+
+Precision:
+  float16
+
+Reason for float16:
+  V100 GPUs do not have native BF16 Tensor Core support, so FP16 AMP is the
+  correct practical precision choice for this server.
+
+DataLoader workers per process:
+  8
+
+Pin memory:
+  true
+
+Persistent workers:
+  true
+
+Save every:
+  10 epochs
+
+Max steps per epoch:
+  null, meaning full epoch
+
+Seed:
+  42
+
+
+8. MASKING HYPERPARAMETERS
+--------------------------
+
+Mask configuration count:
+  1
+
+Masked block count:
+  10
+
+Spatial scale:
+  [0.15, 0.15]
+
+Aspect ratio range:
+  [0.75, 1.5]
+
+Temporal scale:
+  [1.0, 1.0]
+
+Max temporal keep:
+  1.0
+
+Max keep:
+  null
+
+Full complement:
+  false
+
+Meaning:
+  The collator samples masked spatial blocks from the 16 x 16 token grid.
+  The context encoder sees visible tokens, while the predictor is trained to
+  reconstruct target-encoder latents for masked token locations.
+
+
+9. LOSS FUNCTION
+----------------
+
+Total loss:
+
+  L_total = L_prediction + lambda_context * L_context
+
+Prediction loss:
+  Latent regression loss between predictor outputs and target encoder features
+  at masked token positions.
+
+Context loss:
+  Auxiliary latent regression loss on visible/context token positions.
+
+Context loss weight:
+  0.5
+
+Context warmup:
+  Starts at 5% of total training.
+  Ends at 10% of total training.
+
+Distance-weighted context:
+  enabled
+
+Prediction exponent:
+  1.0
+
+Predict all:
+  true
+
+SIGReg:
+  disabled
+
+SIGReg config values present but inactive:
+  weight:                 0.05
+  num projections:        256
+  num knots:              17
+  t_max:                  3.0
+  projector hidden dim:   2048 in launcher default
+  projector output dim:   128
+
+Important note:
+  If the log shows context=0.0000 at the start of epoch 1, that is expected.
+  The context loss is warmed in later, so its effective contribution is zero
+  at the very beginning.
+
+
+10. WHY TQDM SHOWS 333 STEPS
+----------------------------
+
+The tqdm number is optimizer steps/batches per epoch, not total samples.
+
+Approximate WorldFloods train samples:
+  21,364
+
+Current global batch:
+  64
+
+Approximate steps:
+
+  21,364 / 64 = 333.8
+
+So tqdm showing around 333 steps per epoch means the model is processing about
+the full WorldFloods train split each epoch:
+
+  333 steps * 64 samples/step = 21,312 samples
+
+This is normal. It does not mean the dataset has only 333 images.
+
+
+11. OUTPUT DIRECTORIES
+----------------------
+
+Smoke output:
+  results/v100/smoke_vits16_worldfloods_10band_256/seed_42
+
+Full pretraining output:
+  results/v100/vjepa21_vits16_worldfloods_10band_256/pretrain/seed_42
+
+Expected checkpoint directory:
+  results/v100/vjepa21_vits16_worldfloods_10band_256/pretrain/seed_42/checkpoints
+
+Expected log file:
+  results/v100/vjepa21_vits16_worldfloods_10band_256/pretrain/seed_42/training_rank0.jsonl
+
+
+12. RECOMMENDED COMMANDS
+------------------------
+
+Use this on the V100 server:
+
+  cd /path/to/Flood-JEPA
+  conda activate sam2
+
+  export GPU_IDS=0,1,2,3,4,5,6,7
+  export PRETRAIN_DTYPE=float16
+  export FLOOD_JEPA_TMPDIR=/tmp/flood-jepa-v100
+  mkdir -p "$FLOOD_JEPA_TMPDIR"
+
+  ./scripts/run_vits10_v100_pipeline.sh smoke
+  ./scripts/run_vits10_v100_pipeline.sh pretrain
+
+If memory is tight:
+
+  export V100_PRETRAIN_GLOBAL_BATCH_SIZE=32
+
+Then rerun the same pretraining command.
+
+
+13. NOTE ABOUT TMPDIR
+---------------------
+
+The base launcher uses FLOOD_JEPA_TMPDIR to choose the local temporary
+directory. If only TMPDIR is exported, the launcher may still print something
+like:
+
+  /tmp/flood-jepa-ec2-user
+
+This is not harmful. To force the exact temporary folder, export:
+
+  export FLOOD_JEPA_TMPDIR=/tmp/flood-jepa-v100
+

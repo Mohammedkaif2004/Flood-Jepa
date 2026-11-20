@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the paper below."
+title: "Flood-JEPA: Dense Joint-Embedding Prediction for Multispectral Flood Mapping"
+authors:
+  - family-names: Verma
+    given-names: Vaibhav
+    affiliation: IISER Bhopal
+  - family-names: Kalagond
+    given-names: Mohammedkaif Mohammedrafiq
+    affiliation: IISER Bhopal
+  - family-names: Lunkad
+    given-names: Rajal
+    affiliation: IISER Bhopal
+license: MIT
+repository-code: "https://github.com/Mohammedkaif2004/Flood-Jepa"
+keywords: [JEPA, V-JEPA 2.1, self-supervised learning, remote sensing, multispectral imagery, flood mapping, WorldFloods]
+preferred-citation:
+  type: conference-paper
+  title: "Flood-JEPA: Dense Joint-Embedding Prediction for Multispectral Flood Mapping"
+  authors:
+    - family-names: Verma
+      given-names: Vaibhav
+    - family-names: Kalagond
+      given-names: Mohammedkaif Mohammedrafiq
+    - family-names: Lunkad
+      given-names: Rajal
+  collection-title: "ACM India Joint International Conference on Data Science and Management of Data (CODS '26)"
+  conference:
+    name: "CODS 2026"
+    city: Gandhinagar
+    country: IN
+  publisher:
+    name: ACM
+  year: 2026
