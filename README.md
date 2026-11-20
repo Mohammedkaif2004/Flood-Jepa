@@ -4,7 +4,7 @@
 
 Vaibhav Verma, Mohammedkaif Mohammedrafiq Kalagond, Rajal Lunkad · IISER Bhopal
 
-[**Paper (PDF)**](paper/Flood-JEPA_CODS2026.pdf) · [Architecture](docs/architecture.md) · [ViT-T pipeline](docs/vitt_a30_pipeline.md) · [Citation](#citation)
+[**Paper (PDF)**](paper/Flood-JEPA_CODS2026.pdf) · [Architecture](#architecture) · [ViT-T pipeline](docs/vitt_a30_pipeline.md) · [Citation](#citation)
 
 ---
 
@@ -17,27 +17,13 @@ decoder for land/water segmentation.
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph PRE["(a) Self-supervised pretraining: images only, no labels"]
-        direction LR
-        X["Sentinel-2 tile<br/>10 × 256 × 256"] --> PE["Patch embed<br/>Conv 16×16, 10 → 192"]
-        PE -->|"visible tokens C<br/>(10 block masks)"| CE["Context encoder<br/>ViT-T/16 · 12 blocks · 5.83M"]
-        PE -->|"all 256 tokens"| TE["Target encoder<br/>ViT-T/16 · 12 blocks · 5.83M"]
-        CE -. "EMA m = 0.99925" .-> TE
-        CE -->|"LN + concat<br/>blocks 3/6/9/12"| FU["Fusion MLP<br/>768 → 192"]
-        FU --> PR["Predictor<br/>4 blocks · width 192 · 2.26M<br/>+ learned mask tokens at M"]
-        TE -->|"stop-grad<br/>LN + concat, 768-d"| LOSS(["L = L_pred + λc · L_ctx<br/>L1 on masked + visible tokens"])
-        PR --> LOSS
-    end
-    subgraph DOWN["(b) Flood segmentation"]
-        direction LR
-        X2["Sentinel-2 tile"] --> FT["Frozen target encoder<br/>5.83M"]
-        FT -->|"blocks 3/6/9/12"| DEC["SegUPerNet-512 decoder<br/>Feature2Pyramid · PPM · FPN"]
-        DEC --> M["Land / water mask"]
-    end
-    TE == "transfer weights" ==> FT
-```
+<p align="center">
+  <img src="assets/flood-jepa-architecture.png" alt="Flood-JEPA architecture: (a) self-supervised pretraining with context encoder, EMA target encoder and predictor; (b) frozen target encoder with SegUPerNet-512 decoder for flood segmentation" width="100%">
+</p>
+
+<p align="center"><sub><b>Figure 1.</b> Flood-JEPA architecture (<a href="assets/flood-jepa-architecture.pdf">vector PDF</a>).
+<b>(a)</b> Self-supervised pretraining on unlabeled ten-band Sentinel-2 tiles. A 2D-convolution patch embedding maps each 16 × 16 patch from 10 bands to 192 channels. The context encoder receives only the visible tokens <i>C</i> of a block-masked view, and the EMA target encoder receives all 256 tokens. Features from blocks 3, 6, 9 and 12 are layer-normalized and concatenated. A fusion MLP projects the context features, learned mask tokens are inserted at <i>M</i>, and the predictor regresses the stop-gradient target features at masked (L<sub>pred</sub>) and visible (L<sub>ctx</sub>) locations.
+<b>(b)</b> Downstream, only the frozen target encoder is kept, and its four-level features feed a trainable SegUPerNet-512 decoder that predicts a land/water mask.</sub></p>
 
 | Component | Details |
 | --- | --- |
@@ -80,6 +66,7 @@ Flood-JEPA also reaches 93.84% overall accuracy and 92.67% macro-F1. It ranks
 ```text
 Flood-JEPA/
 ├── paper/                      # Camera-ready CODS 2026 paper
+├── assets/                     # Architecture figure (PNG for the README, vector PDF)
 ├── src/flood_jepa/
 │   ├── data/                   # WorldFloods LMDB readers, masks, supervised dataset
 │   ├── models/                 # V-JEPA 2.1 wrappers, segmentation decoders
